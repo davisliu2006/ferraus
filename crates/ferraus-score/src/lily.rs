@@ -827,6 +827,14 @@ struct LyVoice {
     notes: Vec<LyNote>,
     /// (note index, key, time, partial, repeat cmd)
     events: Vec<(usize, String)>,
+    /// Directions and the index of the note at whose start they occur.
+    directions: Vec<(usize, Direction)>,
+}
+
+impl LyVoice {
+    fn add_direction(&mut self, index: usize, kind: &str, value: &str, placement: Option<String>) {
+        self.directions.push((index, Direction { offset: 0, kind: kind.into(), value: value.into(), placement }));
+    }
 }
 
 fn parse_dur(s: &str) -> Option<((u64, u64), usize)> {
@@ -1409,16 +1417,54 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
             m0.tempo.push(TempoMark { offset: 0, bpm: t, text: None });
         }
     }
+    if !measures.is_empty() {
+        for v in voices {
+            let starts = note_starts(v, div);
+            for (idx, d) in &v.directions {
+                let pos = starts.get(*idx).copied().unwrap_or(*starts.last().unwrap());
+                let (mi, offset) = measure_offset(pos, partial, mlen, measures.len());
+                measures[mi].directions.push(Direction { offset, ..d.clone() });
+            }
+        }
+        for m in &mut measures {
+            m.directions.sort_by_key(|d| d.offset);
+        }
+    }
     Staff { number, measures }
 }
 
+/// Start of every note in a voice, followed by the end of the voice.
+fn note_starts(v: &LyVoice, div: u32) -> Vec<u64> {
+    let mut starts = Vec::with_capacity(v.notes.len() + 1);
+    let mut acc = 0u64;
+    for n in &v.notes {
+        starts.push(acc);
+        if n.grace.is_none() {
+            acc += n.len.0 * div as u64 / n.len.1;
+        }
+    }
+    starts.push(acc);
+    starts
+}
+
+/// Measure and offset of an absolute position; the end of the piece belongs to the last measure.
+fn measure_offset(pos: u64, partial: Option<u64>, mlen: u64, count: usize) -> (usize, u32) {
+    let p0 = partial.unwrap_or(mlen);
+    let mi = if pos < p0 { 0 } else { 1 + ((pos - p0) / mlen) as usize };
+    let mi = mi.min(count - 1);
+    let start = if mi == 0 { 0 } else { p0 + (mi as u64 - 1) * mlen };
+    (mi, pos.saturating_sub(start) as u32)
+}
+
 fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
-    let mut v = LyVoice { notes: Vec::new(), events: Vec::new() };
+    let mut v = LyVoice { notes: Vec::new(), events: Vec::new(), directions: Vec::new() };
     let mut i = start;
     let mut depth = 0i32;
     let mut last_len = (1u64, 1u64);
     let mut tuplets: Vec<(u32, u32, i32)> = Vec::new();
     let mut grace_until = 0usize;
+    let mut empty_chord = false;
+    let mut hairpin = false;
     while i < toks.len() {
         match &toks[i] {
             Tok::Open => {
@@ -1558,7 +1604,51 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         }
                         i += 1;
                     }
+                    "sustainOn" | "sustainOff" | "<" | ">" | "!" | "cr" | "decr" | "endcr" | "enddecr" => {
+                        let at = if empty_chord { Some(v.notes.len()) } else { v.notes.len().checked_sub(1) };
+                        if let Some(at) = at {
+                            match c {
+                                "sustainOn" => {
+                                    // Only adjacent commands form a pedal change.
+                                    let adjacent = i > 0 && matches!(&toks[i - 1], Tok::Cmd(p) if p == "sustainOff");
+                                    let change = matches!(
+                                        v.directions.last(),
+                                        Some((prev, d)) if *prev == at && d.kind == "pedal" && d.value == "stop"
+                                    );
+                                    if change && adjacent {
+                                        v.directions.last_mut().unwrap().1.value = "change".into();
+                                    } else {
+                                        v.add_direction(at, "pedal", "start", None);
+                                    }
+                                }
+                                "sustainOff" => v.add_direction(at, "pedal", "stop", None),
+                                "<" | "cr" | ">" | "decr" => {
+                                    let value = if matches!(c, "<" | "cr") { "crescendo" } else { "diminuendo" };
+                                    v.add_direction(at, "wedge", value, None);
+                                    hairpin = true;
+                                }
+                                _ => {
+                                    let duplicate = matches!(
+                                        v.directions.last(),
+                                        Some((prev, d)) if *prev == at && is_hairpin_stop(d)
+                                    );
+                                    if hairpin || !duplicate {
+                                        v.add_direction(at, "wedge", "stop", None);
+                                    }
+                                    hairpin = false;
+                                }
+                            }
+                        }
+                        i += 1;
+                    }
                     d if matches!(d, "p" | "pp" | "ppp" | "mp" | "mf" | "f" | "ff" | "fff" | "sfz" | "fp") => {
+                        if hairpin {
+                            let at = if empty_chord { Some(v.notes.len()) } else { v.notes.len().checked_sub(1) };
+                            if let Some(at) = at {
+                                v.add_direction(at, "wedge", "stop", None);
+                                hairpin = false;
+                            }
+                        }
                         if let Some(n) = v.notes.last_mut() {
                             n.dynamic = Some(d.to_string());
                         }
@@ -1566,6 +1656,14 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                     }
                     _ => i += 1,
                 }
+            }
+            Tok::ChordOpen
+                if toks.get(i + 1) == Some(&Tok::ChordClose)
+                    && !matches!(toks.get(i + 2), Some(Tok::Word(w)) if parse_dur(w).is_some()) =>
+            {
+                // An empty chord carries directions without taking time.
+                empty_chord = true;
+                i += 2;
             }
             Tok::ChordOpen => {
                 let mut j = i + 1;
@@ -1611,6 +1709,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                     Some((a, b)) => mulq(len, b as u64, a as u64),
                     None => len,
                 };
+                empty_chord = false;
                 v.notes.push(LyNote {
                     pitches: ps,
                     rest: false,
@@ -1637,6 +1736,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                             Some((a, b)) if first != 'R' => mulq(len, b as u64, a as u64),
                             _ => len,
                         };
+                        empty_chord = false;
                         v.notes.push(LyNote {
                             pitches: vec![],
                             rest: true,
@@ -1674,6 +1774,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         Some((a, b)) => mulq(len, b as u64, a as u64),
                         None => len,
                     };
+                    empty_chord = false;
                     v.notes.push(LyNote {
                         pitches: vec![(p, tie, dk)],
                         rest: false,

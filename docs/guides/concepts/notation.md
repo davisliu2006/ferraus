@@ -42,11 +42,12 @@ for what is and is not read.
 
 * **Sustain pedal**: add a direction to a measure with `"kind": "pedal"` and a `value` of
   `"start"`, `"stop"`, or `"change"`. MusicXML reads and writes these as pedal bracket lines,
-  placed below the staff unless `placement` specifies otherwise. LilyPond writes them as
+  placed below the staff unless `placement` specifies otherwise. LilyPond reads and writes them as
   bracket lines using `\sustainOn` and `\sustainOff`.
 
 * **Hairpins**: add a direction with `"kind": "wedge"` and a `value` of `"crescendo"`,
-  `"diminuendo"`, or `"stop"`. LilyPond writes these as `\<`, `\>`, and `\!`.
+  `"diminuendo"`, or `"stop"`. LilyPond reads and writes these as `\<`, `\>`, and `\!`. When reading LilyPond, a dynamic
+  also ends an active hairpin.
 
 LilyPond attaches each direction to the principal event at its offset, or to the beginning
 of the event containing it, on the first available voice of the staff. A direction at the

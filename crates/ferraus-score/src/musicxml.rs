@@ -493,7 +493,7 @@ fn write_harmony(x: &mut String, h: &Harmony, offset: u32, staff: Option<u32>) {
 
 fn write_direction(x: &mut String, d: &Direction, offset: u32, staff: Option<u32>, voice: u32) {
     let placement = d.placement.clone().unwrap_or_else(|| {
-        if d.kind == "dynamic" || d.kind == "wedge" {
+        if d.kind == "dynamic" || d.kind == "wedge" || d.kind == "pedal" {
             "below".into()
         } else {
             "above".into()
@@ -508,6 +508,9 @@ fn write_direction(x: &mut String, d: &Direction, offset: u32, staff: Option<u32
         }
         "wedge" => {
             let _ = writeln!(x, "          <wedge type=\"{}\"/>", esc(&d.value));
+        }
+        "pedal" => {
+            let _ = writeln!(x, "          <pedal type=\"{}\" line=\"yes\"/>", esc(&d.value));
         }
         _ => {
             let _ = writeln!(x, "          <words>{}</words>", esc(&d.value));
@@ -1073,16 +1076,30 @@ pub fn read(text: &str) -> Result<(Score, Vec<String>)> {
                                             placement: placement.clone(),
                                         });
                                     }
+                                    "pedal" => {
+                                        let value = match item.attribute("type").unwrap_or("") {
+                                            "start" | "continue" | "resume" => Some("start"),
+                                            "stop" | "discontinue" => Some("stop"),
+                                            "change" => Some("change"),
+                                            _ => None,
+                                        };
+                                        match value {
+                                            Some(v) => ms[(staff - 1) as usize].directions.push(Direction {
+                                                offset: at,
+                                                kind: "pedal".into(),
+                                                value: v.into(),
+                                                placement: placement.clone(),
+                                            }),
+                                            None => unsupported.push(format!(
+                                                "measure {number}: pedal type \"{}\" ignored",
+                                                item.attribute("type").unwrap_or("")
+                                            )),
+                                        }
+                                    }
                                     other => {
                                         if !matches!(
                                             other,
-                                            "segno"
-                                                | "coda"
-                                                | "rehearsal"
-                                                | "pedal"
-                                                | "octave-shift"
-                                                | "dashes"
-                                                | "bracket"
+                                            "segno" | "coda" | "rehearsal" | "octave-shift" | "dashes" | "bracket"
                                         ) {
                                             unsupported.push(format!("measure {number}: direction <{other}> ignored"));
                                         }

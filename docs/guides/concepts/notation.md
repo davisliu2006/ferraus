@@ -40,6 +40,10 @@ for what is and is not read.
   `type` and `dots`. MusicXML and LilyPond read and write grace notes. LilyPond writes
   consecutive grace notes as `\grace { ... }`, using an eighth note when no type is given.
 
+* **Sustain pedal**: add a direction to a measure with `"kind": "pedal"` and a `value` of
+  `"start"`, `"stop"`, or `"change"`. MusicXML reads and writes these as pedal bracket lines,
+  placed below the staff unless `placement` specifies otherwise.
+
 Every note carries a confidence and every measure an aggregate; low-confidence measures are
 listed with the reason so you (or an agent) know which bars to check.
 

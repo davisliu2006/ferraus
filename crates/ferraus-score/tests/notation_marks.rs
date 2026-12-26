@@ -183,3 +183,58 @@ fn lilypond_grace_notes_nest_inside_tuplets_and_keep_lyrics() {
         std::fs::write(std::path::Path::new(&dir).join("grace-tuplet.ly"), &l).unwrap();
     }
 }
+
+fn pedal(offset: u32, value: &str, placement: Option<&str>) -> Direction {
+    Direction { offset, kind: "pedal".into(), value: value.into(), placement: placement.map(str::to_string) }
+}
+
+#[test]
+fn musicxml_sustain_pedals_round_trip_across_staves_and_measures() {
+    let mut s = score_with(
+        KeySig::major(0),
+        TimeSig::new(4, 4),
+        false,
+        vec![(Clef::treble(), measures(&[&["C5:w"], &["D5:w"]])), (Clef::bass(), measures(&[&["C3:w"], &["D3:w"]]))],
+    );
+    let staves = &mut s.parts[0].staves;
+    staves[0].measures[0].directions.push(pedal(0, "start", Some("above")));
+    staves[0].measures[0].directions.push(pedal(DIV * 4, "stop", None));
+    staves[1].measures[0].directions.push(pedal(DIV, "start", None));
+    staves[1].measures[0].directions.push(pedal(DIV * 3, "change", None));
+    staves[1].measures[1].directions.push(pedal(DIV * 4, "stop", None));
+    staves[1].measures[0].voices.push(Voice { number: 2, events: vec![ev("G2:w")] });
+
+    let x = musicxml::write(&s);
+    assert_eq!(x.matches("<pedal ").count(), 5, "{x}");
+    assert!(x.contains("<pedal type=\"start\" line=\"yes\"/>"), "{x}");
+    assert!(x.contains("<pedal type=\"change\" line=\"yes\"/>"), "{x}");
+    assert!(x.contains("<pedal type=\"stop\" line=\"yes\"/>"), "{x}");
+    let (back, unsupported) = musicxml::read(&x).unwrap();
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    let dirs = |st: usize, mi: usize| back.parts[0].staves[st].measures[mi].directions.clone();
+    let d = s.divisions;
+    let scale = |o: u32| o * back.divisions / d;
+    assert_eq!(dirs(0, 0), vec![pedal(0, "start", Some("above")), pedal(scale(DIV * 4), "stop", Some("below"))]);
+    assert_eq!(
+        dirs(1, 0),
+        vec![pedal(scale(DIV), "start", Some("below")), pedal(scale(DIV * 3), "change", Some("below"))]
+    );
+    assert_eq!(dirs(1, 1), vec![pedal(scale(DIV * 4), "stop", Some("below"))]);
+    assert_eq!(musicxml::write(&back), x);
+}
+
+#[test]
+fn musicxml_reads_other_sustain_pedal_types() {
+    let mut s = score(KeySig::major(0), TimeSig::new(4, 4), false, &[&["C4:q", "D4:q", "E4:q", "F4:q"]]);
+    s.parts[0].staves[0].measures[0].directions =
+        vec![pedal(0, "start", None), pedal(DIV, "start", None), pedal(DIV * 2, "stop", None)];
+    let x = musicxml::write(&s)
+        .replacen("type=\"start\" line=\"yes\"", "type=\"continue\" line=\"yes\"", 1)
+        .replacen("type=\"start\" line=\"yes\"", "type=\"resume\" line=\"yes\"", 1)
+        .replacen("type=\"stop\" line=\"yes\"", "type=\"discontinue\" line=\"yes\"", 1);
+    let (back, unsupported) = musicxml::read(&x).unwrap();
+    assert!(unsupported.is_empty());
+    let values: Vec<_> =
+        back.parts[0].staves[0].measures[0].directions.iter().map(|d| (d.kind.as_str(), d.value.as_str())).collect();
+    assert_eq!(values, vec![("pedal", "start"), ("pedal", "start"), ("pedal", "stop")]);
+}

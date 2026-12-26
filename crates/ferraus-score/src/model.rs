@@ -284,7 +284,8 @@ pub struct GuitarFrame {
 pub struct Direction {
     #[serde(default)]
     pub offset: u32,
-    /// `dynamic` (value `p`, `mf`, `ff`...), `words`, `wedge` (`crescendo`, `diminuendo`, `stop`).
+    /// `dynamic` (value `p`, `mf`, `ff`...), `words`, `wedge` (`crescendo`, `diminuendo`, `stop`),
+    /// `pedal` (sustain pedal: `start`, `stop`, `change`).
     pub kind: String,
     pub value: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

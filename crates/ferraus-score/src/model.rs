@@ -391,6 +391,9 @@ pub struct Event {
     /// `staccato`, `tenuto`, `accent`, `marcato`, `staccatissimo`, `legato`, `fermata`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub articulations: Vec<String>,
+    /// Arpeggiated note or chord.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub arpeggio: bool,
     /// Dynamic marking attached to this event (`p`, `mf`, `ff`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic: Option<String>,
@@ -424,6 +427,7 @@ impl Event {
             lyrics: Vec::new(),
             solfa: None,
             articulations: Vec::new(),
+            arpeggio: false,
             dynamic: None,
             slurs: Vec::new(),
             confidence: None,

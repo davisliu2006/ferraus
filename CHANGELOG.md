@@ -7,6 +7,8 @@ change to any `--json` schema or exit code is a major version.
 ## [Unreleased]
 
 ### Added
+- Scores read and write arpeggios in MusicXML and LilyPond through the `arpeggio` field of
+  score JSON events.
 - A privacy policy (`docs/guides/privacy.md`, on the docs site at `/privacy.html`): what ferraus
   stores and where, how to delete it, the only network requests it makes, and what the MCP
   server can reach. Winget's repository policy requires one.

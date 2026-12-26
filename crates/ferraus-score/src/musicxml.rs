@@ -714,6 +714,9 @@ fn write_event(
                 nots.push_str("          <fermata/>\n");
             }
         }
+        if e.arpeggio && n.is_some() {
+            nots.push_str("          <arpeggiate/>\n");
+        }
         if !nots.is_empty() {
             x.push_str("        <notations>\n");
             x.push_str(&nots);
@@ -1120,6 +1123,7 @@ pub fn read(text: &str) -> Result<(Score, Vec<String>)> {
                                 {
                                     last.event.notes.push(n);
                                     last.event.rest = false;
+                                    last.event.arpeggio |= ev.arpeggio;
                                     continue;
                                 }
                                 // stray chord flag: treat as a new event at the last start
@@ -1404,6 +1408,7 @@ fn read_note(
                     }
                 }
                 "fermata" => ev.articulations.push("fermata".into()),
+                "arpeggiate" => ev.arpeggio = !ev.rest,
                 "dynamics" => {
                     if let Some(d) = k.children().find(|d| d.is_element()) {
                         ev.dynamic = Some(d.tag_name().name().to_string());

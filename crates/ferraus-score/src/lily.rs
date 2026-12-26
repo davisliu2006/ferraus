@@ -431,6 +431,9 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                             _ => "",
                         });
                     }
+                    if e.arpeggio && !e.is_rest() {
+                        tok.push_str("\\arpeggio");
+                    }
                     if let Some(dy) = &e.dynamic {
                         tok.push('\\');
                         tok.push_str(dy);
@@ -648,6 +651,7 @@ struct LyNote {
     len: (u64, u64),
     tuplet: Option<(u32, u32)>,
     articulations: Vec<String>,
+    arpeggio: bool,
     dynamic: Option<String>,
 }
 
@@ -1056,6 +1060,7 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
                 };
                 if first {
                     ev.articulations = n.articulations.clone();
+                    ev.arpeggio = n.arpeggio;
                     ev.dynamic = n.dynamic.clone();
                 }
                 if let Some((a, b)) = n.tuplet {
@@ -1364,6 +1369,12 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         }
                         i += 1;
                     }
+                    "arpeggio" => {
+                        if let Some(n) = v.notes.last_mut() {
+                            n.arpeggio = !n.rest;
+                        }
+                        i += 1;
+                    }
                     d if matches!(d, "p" | "pp" | "ppp" | "mp" | "mf" | "f" | "ff" | "fff" | "sfz" | "fp") => {
                         if let Some(n) = v.notes.last_mut() {
                             n.dynamic = Some(d.to_string());
@@ -1424,6 +1435,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                     len,
                     tuplet: tup,
                     articulations: arts,
+                    arpeggio: false,
                     dynamic: None,
                 });
                 i = j;
@@ -1448,6 +1460,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                             len: l,
                             tuplet: if first == 'R' { None } else { tup },
                             articulations: vec![],
+                            arpeggio: false,
                             dynamic: None,
                         });
                         i += 1;
@@ -1483,6 +1496,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         len: l,
                         tuplet: tup,
                         articulations: arts,
+                        arpeggio: false,
                         dynamic: None,
                     });
                 } else if w.starts_with('~') {

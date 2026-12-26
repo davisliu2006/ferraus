@@ -54,9 +54,14 @@ for what is and is not read.
   both. Text is placed above the staff unless `placement` is `"below"`. Other direction kinds
   are written as text.
 
-LilyPond attaches each direction to the principal event at its offset, or to the beginning
-of the event containing it, on the first available voice of the staff. A direction at the
-end of a measure moves to the first event of the next measure.
+* **Tempo marks**: add entries to a measure's `tempo` list with an `offset`, a `bpm` in
+  quarter notes per minute, and optional `text`. MusicXML and LilyPond read and write every
+  tempo mark, including changes within a measure. LilyPond writes the metronome value as a
+  whole number of quarter notes per minute.
+
+LilyPond attaches each direction and tempo mark to the principal event at its offset, or to
+the beginning of the event containing it, on the first available voice of the staff. A mark at
+the end of a measure moves to the first event of the next measure.
 
 Every note carries a confidence and every measure an aggregate; low-confidence measures are
 listed with the reason so you (or an agent) know which bars to check.

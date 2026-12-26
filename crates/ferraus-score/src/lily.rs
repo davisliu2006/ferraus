@@ -513,6 +513,14 @@ fn plan_directions(st: &Staff) -> MarkPlan<&Direction> {
     plan
 }
 
+fn ly_tempo(t: &TempoMark) -> String {
+    let bpm = t.bpm.round() as i64;
+    match &t.text {
+        Some(text) if !text.is_empty() => format!("\\tempo {} 4 = {bpm}", ly_quote(text)),
+        _ => format!("\\tempo 4 = {bpm}"),
+    }
+}
+
 fn render_directions(dirs: &[&Direction]) -> String {
     dirs.iter().map(|d| ly_direction(d)).collect()
 }
@@ -556,6 +564,7 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
     let mut cur_time: Option<TimeSig> = None;
     let mut cur_key: Option<KeySig> = None;
     let directions = plan_directions(st);
+    let tempos = plan_marks(st, |mi| st.measures[mi].tempo.iter().map(|t| (t.offset, t)).collect());
     let final_event = if directions.end.iter().any(|d| !is_spanner_direction(d)) {
         st.measures.iter().enumerate().rev().find_map(|(mi, m)| {
             let carrier = directions.voices[mi];
@@ -614,11 +623,6 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
             toks.push(format!("\\time {}/{}", time.beats, time.beat_type));
             cur_time = Some(time);
         }
-        if with_meta {
-            if let Some(t) = m.tempo.first() {
-                toks.push(format!("\\tempo 4 = {}", t.bpm.round() as i64));
-            }
-        }
         let voice = m.voices.iter().find(|v| v.number == vn);
         let len: u32 = m.voices.iter().map(|v| v.events.iter().map(|e| e.duration).sum::<u32>()).max().unwrap_or(0);
         if mi == 0 && m.implicit {
@@ -638,6 +642,9 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
         match voice {
             None => {
                 // spacer for an absent voice
+                if with_directions {
+                    toks.extend(tempos.events[mi][0].iter().map(|t| ly_tempo(t)));
+                }
                 if let Some((fm, 0, fv, duration, tup)) = final_event {
                     if fm == mi && fv == vn {
                         toks.extend(final_annotations(&directions.end, duration, div, tup));
@@ -653,6 +660,12 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                 let mut in_tuplet = false;
                 let mut in_grace = false;
                 for (ei, e) in v.events.iter().enumerate() {
+                    if with_directions && (ei == 0 || (!v.events[ei - 1].grace && v.events[ei - 1].duration > 0)) {
+                        if let Some(k) = (ei..v.events.len()).find(|&k| !v.events[k].grace && v.events[k].duration > 0)
+                        {
+                            toks.extend(tempos.events[mi][k].iter().map(|t| ly_tempo(t)));
+                        }
+                    }
                     if let Some(t) = e.tuplet {
                         if t.start && !in_tuplet {
                             if in_grace {
@@ -771,6 +784,9 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                     toks.push("}".into());
                 }
             }
+        }
+        if mi + 1 == st.measures.len() && with_directions {
+            toks.extend(tempos.end.iter().map(|t| ly_tempo(t)));
         }
         if mi + 1 == st.measures.len() && with_directions && !directions.end.is_empty() {
             let end: String = directions
@@ -1010,6 +1026,7 @@ struct LyVoice {
     events: Vec<(usize, String)>,
     /// Directions and the index of the note at whose start they occur.
     directions: Vec<(usize, Direction)>,
+    tempos: Vec<(usize, TempoMark)>,
 }
 
 impl LyVoice {
@@ -1313,6 +1330,23 @@ pub fn read(src: &str) -> Result<Score> {
         for (si, st) in members.iter().enumerate() {
             part.staves.push(build_staff(st.voices.as_slice(), div, si as u32 + 1, drums));
         }
+        // Tempo marks belong to the first staff, as in MusicXML.
+        if part.staves.len() > 1 {
+            let (first, rest) = part.staves.split_at_mut(1);
+            for st in rest {
+                for (mi, m) in st.measures.iter_mut().enumerate() {
+                    let tempos = std::mem::take(&mut m.tempo);
+                    if let Some(target) = first[0].measures.get_mut(mi) {
+                        for t in tempos {
+                            if !target.tempo.contains(&t) {
+                                target.tempo.push(t);
+                            }
+                        }
+                        target.tempo.sort_by_key(|t| t.offset);
+                    }
+                }
+            }
+        }
         score.parts.push(part);
     }
     Ok(score)
@@ -1324,7 +1358,6 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
     let mut key = KeySig::major(0);
     let mut clef = if drums { Clef::percussion() } else { Clef::treble() };
     let mut partial: Option<u64> = None;
-    let mut tempo: Option<f64> = None;
     let mut meta_at: Vec<(usize, String)> = Vec::new();
     if let Some(v) = voices.first() {
         meta_at = v.events.clone();
@@ -1352,8 +1385,6 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
                 let (a, b): (u64, u64) = (a.parse().unwrap_or(1), b.parse().unwrap_or(1));
                 partial = Some(a * div as u64 / b.max(1));
             }
-        } else if let Some(t) = m.strip_prefix("tempo ") {
-            tempo = t.parse().ok();
         }
     }
     let mlen = time.measure_divisions(div) as u64;
@@ -1630,8 +1661,21 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
             m0.key = Some(key);
         }
         m0.clef = Some(clef);
-        if let Some(t) = tempo {
-            m0.tempo.push(TempoMark { offset: 0, bpm: t, text: None });
+    }
+    if !measures.is_empty() {
+        for v in voices {
+            let starts = note_starts(v, div);
+            for (idx, t) in &v.tempos {
+                let pos = starts.get(*idx).copied().unwrap_or(*starts.last().unwrap());
+                let (mi, offset) = measure_offset(pos, partial, mlen, measures.len());
+                let mark = TempoMark { offset, ..t.clone() };
+                if !measures[mi].tempo.contains(&mark) {
+                    measures[mi].tempo.push(mark);
+                }
+            }
+        }
+        for m in &mut measures {
+            m.tempo.sort_by_key(|t| t.offset);
         }
     }
     Staff { number, measures }
@@ -1661,7 +1705,7 @@ fn measure_offset(pos: u64, partial: Option<u64>, mlen: u64, count: usize) -> (u
 }
 
 fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
-    let mut v = LyVoice { notes: Vec::new(), events: Vec::new(), directions: Vec::new() };
+    let mut v = LyVoice { notes: Vec::new(), events: Vec::new(), directions: Vec::new(), tempos: Vec::new() };
     let mut i = start;
     let mut depth = 0i32;
     let mut last_len = (1u64, 1u64);
@@ -1760,30 +1804,17 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         i += 2;
                     }
                     "tempo" => {
-                        // \tempo 4 = 120
-                        let mut j = i + 1;
-                        let mut bpm = None;
-                        while j < toks.len() && j < i + 5 {
-                            if let Tok::Word(w) = &toks[j] {
-                                if let Some(b) = w.strip_prefix('=') {
-                                    if !b.is_empty() {
-                                        bpm = b.parse::<f64>().ok();
-                                    }
-                                } else if w != "4" && w != "=" {
-                                    if let Ok(b) = w.parse::<f64>() {
-                                        bpm = Some(b);
-                                    }
+                        // \tempo ["text"] [4 = 120]
+                        let (text, bpm, end) = parse_tempo(toks, i + 1);
+                        match bpm {
+                            Some(bpm) => v.tempos.push((v.notes.len(), TempoMark { offset: 0, bpm, text })),
+                            None => {
+                                if let Some(text) = text {
+                                    v.add_direction(v.notes.len(), "words", &text, Some("above".into()));
                                 }
                             }
-                            j += 1;
-                            if bpm.is_some() {
-                                break;
-                            }
                         }
-                        if let Some(b) = bpm {
-                            v.events.push((v.notes.len(), format!("tempo {b}")));
-                        }
-                        i = j;
+                        i = end;
                     }
                     "grace" | "acciaccatura" | "appoggiatura" => {
                         grace_until = grace_until.max(grace_end(toks, i + 1));
@@ -2148,6 +2179,96 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
         }
     }
     Ok((v, i))
+}
+
+/// Parse the arguments of a tempo command, stopping at the end of that command.
+fn parse_tempo(toks: &[Tok], start: usize) -> (Option<String>, Option<f64>, usize) {
+    let mut j = start;
+    let mut text = None;
+    match toks.get(j) {
+        Some(Tok::Str(s)) => {
+            text = Some(s.clone());
+            j += 1;
+        }
+        Some(Tok::Cmd(c)) if c == "markup" => {
+            let (t, end, _) = parse_markup(toks, j + 1);
+            text = Some(t);
+            j = end;
+        }
+        _ => {}
+    }
+    let unit = match toks.get(j) {
+        Some(Tok::Word(w)) if w.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) => parse_dur(w),
+        Some(Tok::Cmd(c)) if c == "breve" => Some(((8, 1), 0)),
+        _ => None,
+    };
+    let Some(((n, d), used)) = unit else {
+        return (text, None, j);
+    };
+    // The equals sign may be attached to the duration or to the metronome value.
+    let attached = match toks.get(j) {
+        Some(Tok::Word(w)) => w[used..].to_string(),
+        _ => String::new(),
+    };
+    let mut k = j + 1;
+    let value: Option<String>;
+    if let Some(rest) = attached.strip_prefix('=') {
+        if rest.is_empty() {
+            value = match toks.get(k) {
+                Some(Tok::Word(w)) => {
+                    k += 1;
+                    Some(w.clone())
+                }
+                _ => None,
+            };
+        } else {
+            value = Some(rest.to_string());
+        }
+    } else if attached.is_empty() {
+        match toks.get(k) {
+            Some(Tok::Word(w)) if w == "=" => {
+                k += 1;
+                value = match toks.get(k) {
+                    Some(Tok::Word(w)) => {
+                        k += 1;
+                        Some(w.clone())
+                    }
+                    _ => None,
+                };
+            }
+            Some(Tok::Word(w)) if w.starts_with('=') => {
+                k += 1;
+                value = Some(w[1..].to_string());
+            }
+            _ => return (text, None, j),
+        }
+    } else {
+        return (text, None, j);
+    }
+    let Some(value) = value else {
+        return (text, None, k);
+    };
+    let (first, range) = match value.split_once('-') {
+        Some((a, b)) => (a, Some(b)),
+        None => (value.as_str(), None),
+    };
+    let bpm = first.parse::<f64>().ok().map(|b| b * n as f64 / d as f64);
+    if range == Some("") {
+        if matches!(toks.get(k), Some(Tok::Word(w)) if w.parse::<f64>().is_ok()) {
+            k += 1;
+        }
+    } else if range.is_none() && matches!(toks.get(k), Some(Tok::Word(w)) if w == "-") {
+        if matches!(toks.get(k + 1), Some(Tok::Word(w)) if w.parse::<f64>().is_ok()) {
+            k += 2;
+        }
+    } else if range.is_none() {
+        if let Some(Tok::Word(w)) = toks.get(k) {
+            if w.strip_prefix('-').map(|r| r.parse::<f64>().is_ok()).unwrap_or(false) {
+                k += 1;
+            }
+        }
+    }
+    (text, bpm, k)
 }
 
 fn flush_delayed(v: &mut LyVoice, delayed: &mut Vec<Direction>, hairpin: &mut bool) {

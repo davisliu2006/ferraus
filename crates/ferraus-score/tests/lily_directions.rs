@@ -299,3 +299,117 @@ fn lilypond_reads_all_musicxml_dynamics_and_preserves_voices() {
     }
     dump("all-dynamics", &l);
 }
+
+fn tempo(beats: u32, bpm: f64, text: Option<&str>) -> TempoMark {
+    TempoMark { offset: beats * DIV, bpm, text: text.map(str::to_string) }
+}
+
+fn tempo_summary(s: &Score, staff: usize) -> Vec<(usize, TempoMark)> {
+    let mut out = Vec::new();
+    for (mi, m) in s.parts[0].staves[staff].measures.iter().enumerate() {
+        for t in &m.tempo {
+            out.push((mi, TempoMark { offset: t.offset * DIV / s.divisions, ..t.clone() }));
+        }
+    }
+    out
+}
+
+#[test]
+fn lilypond_tempos_round_trip_and_convert() {
+    let mut s = score_with(
+        KeySig::major(0),
+        TimeSig::new(3, 4),
+        true,
+        vec![
+            (
+                Clef::treble(),
+                measures(&[&["C5:q"], &["D5:h", "E5:e3", "F5:e3", "G5:e3"], &["A5:q", "B5:q", "C6:q"], &["D6:h."]]),
+            ),
+            (Clef::bass(), measures(&[&["C3:q"], &["D3:h."], &["E3:h."], &["F3:h."]])),
+        ],
+    );
+    let special = r#"Allegro "con brio" | % \ sempre"#;
+    let long = "Andante cantabile con molto espressione e sempre dolce, senza rallentare fino alla fine";
+    let ms = &mut s.parts[0].staves[0].measures;
+    ms[0].tempo = vec![tempo(0, 120.0, Some(special))];
+    let mut g = ev("C5:e");
+    g.grace = true;
+    g.duration = 0;
+    ms[1].voices[0].events.insert(0, g);
+    ms[1].tempo = vec![tempo(0, 90.0, None), tempo(2, 100.0, Some("Più mosso")), tempo(3, 80.0, Some("Lento"))];
+    ms[2].voices = vec![Voice { number: 2, events: vec![ev("A4:q"), ev("B4:q"), ev("C5:q")] }];
+    ms[2].tempo = vec![tempo(1, 70.0, Some(long))];
+    ms[3].voices.push(Voice { number: 2, events: vec![ev("A4:h.")] });
+    ms[3].tempo = vec![tempo(1, 60.0, Some("Adagio"))];
+
+    let l = lily::write(&s);
+    let f = flat(&l);
+    assert!(f.contains("\\tempo 4 = 90 \\grace { c''8 } d''2"), "{l}");
+    assert!(f.contains("\\tempo \"Più mosso\" 4 = 100 \\tuplet 3/2 {"), "{l}");
+    assert_eq!(l.matches("\\tempo").count(), 6, "{l}");
+
+    let expected = vec![
+        (0, tempo(0, 120.0, Some(special))),
+        (1, tempo(0, 90.0, None)),
+        (1, tempo(2, 100.0, Some("Più mosso"))),
+        (2, tempo(0, 80.0, Some("Lento"))),
+        (2, tempo(1, 70.0, Some(long))),
+        (3, tempo(0, 60.0, Some("Adagio"))),
+    ];
+    let back = lily::read(&l).unwrap();
+    assert_eq!(tempo_summary(&back, 0), expected, "{l}");
+    assert!(tempo_summary(&back, 1).is_empty());
+    assert_eq!(flat_notes(&back, 0, 0), flat_notes(&s, 0, 0));
+
+    let (x, unsupported) = musicxml::read(&musicxml::write(&s)).unwrap();
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    assert_eq!(tempo_summary(&x, 0), tempo_summary(&s, 0));
+    assert_eq!(tempo_summary(&lily::read(&lily::write(&x)).unwrap(), 0), expected);
+
+    let (lx, unsupported) = musicxml::read(&musicxml::write(&back)).unwrap();
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    assert_eq!(tempo_summary(&lx, 0), expected);
+    dump("tempos", &l);
+}
+
+#[test]
+fn lilypond_reads_tempo_syntax_without_consuming_following_notes() {
+    let s = lily::read(
+        r#"{ \time 4/4
+          \tempo 4=120 c'8 d'8 \tempo 8 = 100 e'8 f'8
+          \tempo \markup { \bold "Andante" } 4. = 60 g'8 a'8
+          \tempo "Allegro" 2 = 80 - 100 b'8 c''8 |
+          \tempo "Calmo" d''4 \tempo 4 =72 e''4
+          \tempo \breve = 10 f''4 \tempo 4 = 90 g''4 | }"#,
+    )
+    .unwrap();
+    let at = |mi: usize, eighths: u32, bpm: f64, text: Option<&str>| {
+        (mi, TempoMark { offset: eighths * DIV / 2, bpm, text: text.map(str::to_string) })
+    };
+    assert_eq!(
+        tempo_summary(&s, 0),
+        vec![
+            at(0, 0, 120.0, None),
+            at(0, 2, 50.0, None),
+            at(0, 4, 90.0, Some("Andante")),
+            at(0, 6, 160.0, Some("Allegro")),
+            at(1, 2, 72.0, None),
+            at(1, 4, 80.0, None),
+            at(1, 6, 90.0, None),
+        ]
+    );
+    assert_eq!(direction_summary(&s, 0), vec![ds(1, 0, "words", "Calmo")]);
+    assert_eq!(s.parts[0].staves[0].measures.len(), 2);
+    assert_eq!(s.parts[0].staves[0].measures[0].voices[0].events.len(), 8);
+    assert_eq!(s.parts[0].staves[0].measures[1].voices[0].events.len(), 4);
+
+    let lower = lily::read(
+        r#"\new PianoStaff <<
+          \new Staff { c'1 | d'1 }
+          \new Staff { c1 | e2 \tempo "Largo" 4 = 50 f2 }
+        >>"#,
+    )
+    .unwrap();
+    assert_eq!(tempo_summary(&lower, 0), vec![(1, tempo(2, 50.0, Some("Largo")))]);
+    assert!(tempo_summary(&lower, 1).is_empty());
+}

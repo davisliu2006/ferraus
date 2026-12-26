@@ -533,12 +533,13 @@ fn write_direction(x: &mut String, d: &Direction, offset: u32, staff: Option<u32
     x.push_str("      </direction>\n");
 }
 
-fn dynamic_tag(v: &str) -> String {
-    const KNOWN: &[&str] = &[
-        "pppppp", "ppppp", "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "fffff", "ffffff", "sf",
-        "sfz", "sffz", "sfp", "fp", "rf", "rfz", "fz", "pf", "sfpp", "n",
-    ];
-    if KNOWN.contains(&v) {
+pub(crate) const DYNAMICS: &[&str] = &[
+    "pppppp", "ppppp", "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "fffff", "ffffff", "sf", "sfz",
+    "sffz", "sfp", "fp", "rf", "rfz", "fz", "pf", "sfpp", "n",
+];
+
+pub(crate) fn dynamic_tag(v: &str) -> String {
+    if DYNAMICS.contains(&v) {
         v.to_string()
     } else {
         "mf".to_string()

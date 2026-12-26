@@ -7,6 +7,7 @@ change to any `--json` schema or exit code is a major version.
 ## [Unreleased]
 
 ### Added
+- LilyPond scores read and write dynamics and text directions, preserving text placement.
 - LilyPond scores read and write sustain pedal lines and dynamic hairpins.
 - MusicXML scores read and write sustain pedal lines through `pedal` directions.
 - LilyPond scores read and write grace notes while preserving the timing of the surrounding notes.

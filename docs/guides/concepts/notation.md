@@ -49,6 +49,11 @@ for what is and is not read.
   `"diminuendo"`, or `"stop"`. LilyPond reads and writes these as `\<`, `\>`, and `\!`. When reading LilyPond, a dynamic
   also ends an active hairpin.
 
+* **Dynamics and text**: add a direction with `"kind": "dynamic"` and a dynamic such as
+  `"mf"`, or `"kind": "words"` and the text to print. MusicXML and LilyPond read and write
+  both. Text is placed above the staff unless `placement` is `"below"`. Other direction kinds
+  are written as text.
+
 LilyPond attaches each direction to the principal event at its offset, or to the beginning
 of the event containing it, on the first available voice of the staff. A direction at the
 end of a measure moves to the first event of the next measure.

@@ -185,3 +185,117 @@ fn lilypond_dynamics_end_hairpins_without_duplicate_stops() {
     );
     assert_eq!(s.parts[0].staves[0].measures.len(), 4);
 }
+
+fn placed(offset: u32, kind: &str, value: &str, placement: &str) -> Direction {
+    Direction { placement: Some(placement.into()), ..dir(offset, kind, value) }
+}
+
+#[test]
+fn lilypond_dynamics_and_words_round_trip_and_convert() {
+    let mut s = score(KeySig::major(0), TimeSig::new(4, 4), false, &[&["C4:q", "D4:q", "E4:q", "F4:q"], &["G4:w"]]);
+    let ms = &mut s.parts[0].staves[0].measures;
+    ms[0].voices[0].events[0].dynamic = Some("p".into());
+    let special = r#"dolce "sempre" | con % cura \ { a b }"#;
+    ms[0].directions = vec![
+        dir(0, "dynamic", "p"),
+        placed(0, "words", special, "above"),
+        dir(0, "wedge", "crescendo"),
+        dir(DIV, "dynamic", "sfz"),
+        placed(DIV, "words", "sotto voce", "below"),
+        dir(DIV * 2, "dynamic", "sffz"),
+        dir(DIV * 3, "rehearsal", "A"),
+    ];
+    ms[1].voices[0].events = vec![Event { visible: false, ..Event::rest(DIV) }, Event::rest(DIV * 3)];
+    ms[1].directions = vec![
+        dir(0, "dynamic", "pppp"),
+        dir(DIV, "words", "a very long expression marking that extends across the usual line width of the output"),
+        dir(DIV * 4, "words", "fine"),
+        dir(DIV * 4, "dynamic", "f"),
+    ];
+
+    let l = lily::write(&s);
+    let f = flat(&l);
+    assert!(f.contains("c'4\\p"), "{l}");
+    assert!(!f.contains("c'4\\p\\p"), "{l}");
+    assert!(f.contains("\\sfz"), "{l}");
+    assert!(f.contains("_\\markup { \"sotto voce\" }"), "{l}");
+    assert!(f.contains("^\\markup { \"A\" }"), "{l}");
+
+    let check = |back: &Score| {
+        let ms = &back.parts[0].staves[0].measures;
+        let evs = &ms[0].voices[0].events;
+        assert_eq!(evs[0].dynamic.as_deref(), Some("p"), "{l}");
+        assert_eq!(evs[1].dynamic.as_deref(), Some("sfz"), "{l}");
+        assert_eq!(evs[2].dynamic.as_deref(), Some("sffz"), "{l}");
+        assert_eq!(
+            direction_summary(back, 0),
+            vec![
+                ds(0, 0, "words", special),
+                ds(0, 0, "wedge", "crescendo"),
+                ds(0, 1, "wedge", "stop"),
+                ds(0, 1, "words", "sotto voce"),
+                ds(0, 3, "words", "A"),
+                ds(1, 0, "dynamic", "pppp"),
+                ds(
+                    1,
+                    1,
+                    "words",
+                    "a very long expression marking that extends across the usual line width of the output"
+                ),
+                ds(1, 4, "words", "fine"),
+                ds(1, 4, "dynamic", "f"),
+            ],
+            "{l}"
+        );
+        assert_eq!(ms[0].directions[0].placement.as_deref(), Some("above"));
+        let below = ms[0].directions.iter().find(|d| d.value == "sotto voce").unwrap();
+        assert_eq!(below.placement.as_deref(), Some("below"));
+    };
+    let back = lily::read(&l).unwrap();
+    check(&back);
+
+    let (x, unsupported) = musicxml::read(&musicxml::write(&s)).unwrap();
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    check(&lily::read(&lily::write(&x)).unwrap());
+    let (mut lx, unsupported) = musicxml::read(&musicxml::write(&back)).unwrap();
+    assert!(unsupported.is_empty(), "{unsupported:?}");
+    // MusicXML appends dynamics that are not attached to an event after the other directions.
+    for m in &mut lx.parts[0].staves[0].measures {
+        m.directions.sort_by_key(|d| d.offset);
+    }
+    check(&lx);
+    dump("dynamics-words", &l);
+}
+
+#[test]
+fn lilypond_reads_all_musicxml_dynamics_and_preserves_voices() {
+    let dynamics = [
+        "pppppp", "ppppp", "pppp", "ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "ffff", "fffff", "ffffff", "sf",
+        "sfz", "sffz", "sfp", "fp", "rf", "rfz", "fz", "pf", "sfpp", "n",
+    ];
+    let mut s = score(KeySig::major(0), TimeSig::new(4, 4), false, &[&["C4:w"]]);
+    let template = s.parts[0].staves[0].measures[0].clone();
+    s.parts[0].staves[0].measures.clear();
+    for (i, dy) in dynamics.iter().enumerate() {
+        let mut m = template.clone();
+        m.number = i as u32 + 1;
+        if i > 0 {
+            m.tempo.clear();
+        }
+        m.voices.push(Voice { number: 2, events: vec![Event { dynamic: Some((*dy).into()), ..ev("C3:w") }] });
+        if i % 2 == 1 {
+            m.voices[1].events[0].dynamic = None;
+            m.directions.push(dir(0, "dynamic", dy));
+        }
+        s.parts[0].staves[0].measures.push(m);
+    }
+    let l = lily::write(&s);
+    let back = lily::read(&l).unwrap();
+    for (i, m) in back.parts[0].staves[0].measures.iter().enumerate() {
+        let voice = if i % 2 == 1 { 0 } else { 1 };
+        assert_eq!(m.voices[voice].events[0].dynamic.as_deref(), Some(dynamics[i]), "{l}");
+        assert_eq!(m.voices[1 - voice].events[0].dynamic, None, "{l}");
+        assert!(m.directions.is_empty(), "{l}");
+    }
+    dump("all-dynamics", &l);
+}

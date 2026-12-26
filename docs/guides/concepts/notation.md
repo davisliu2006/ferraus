@@ -36,6 +36,10 @@ for what is and is not read.
 * **Arpeggios**: set `"arpeggio": true` on a note or chord event. MusicXML and LilyPond
   read and write this mark. It is omitted from the JSON when false.
 
+* **Grace notes**: set `"grace": true` and `"duration": 0` on an event, with its written
+  `type` and `dots`. MusicXML and LilyPond read and write grace notes. LilyPond writes
+  consecutive grace notes as `\grace { ... }`, using an eighth note when no type is given.
+
 Every note carries a confidence and every measure an aggregate; low-confidence measures are
 listed with the reason so you (or an agent) know which bars to check.
 

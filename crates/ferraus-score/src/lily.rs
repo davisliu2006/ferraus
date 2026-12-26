@@ -377,15 +377,33 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
             }
             Some(v) => {
                 let mut in_tuplet = false;
-                for e in &v.events {
+                let mut in_grace = false;
+                for (ei, e) in v.events.iter().enumerate() {
                     if let Some(t) = e.tuplet {
                         if t.start && !in_tuplet {
+                            if in_grace {
+                                toks.push("}".into());
+                                in_grace = false;
+                            }
                             toks.push(format!("\\tuplet {}/{} {{", t.actual, t.normal));
                             in_tuplet = true;
                         }
                     }
+                    if e.grace && !in_grace {
+                        toks.push("\\grace {".into());
+                        in_grace = true;
+                    }
                     let tup = e.tuplet.map(|t| (t.actual, t.normal));
-                    let d = if e.measure_rest { dur_for(e.duration, div, None) } else { dur_for(e.duration, div, tup) };
+                    let d = if e.grace {
+                        match &e.note_type {
+                            Some(t) => ly_dur(t, e.dots),
+                            None => "8".into(),
+                        }
+                    } else if e.measure_rest {
+                        dur_for(e.duration, div, None)
+                    } else {
+                        dur_for(e.duration, div, tup)
+                    };
                     let mut tok = String::new();
                     if let Some(dy) = &e.dynamic {
                         let _ = dy;
@@ -442,6 +460,13 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                         tok.push_str(if sl == "start" { "(" } else { ")" });
                     }
                     toks.push(tok);
+                    if in_grace
+                        && (!v.events.get(ei + 1).map(|n| n.grace).unwrap_or(false)
+                            || (in_tuplet && e.tuplet.map(|t| t.stop).unwrap_or(false)))
+                    {
+                        toks.push("}".into());
+                        in_grace = false;
+                    }
                     if let Some(t) = e.tuplet {
                         if t.stop && in_tuplet {
                             toks.push("}".into());
@@ -650,6 +675,8 @@ struct LyNote {
     /// Length in quarter notes as a rational (num, den).
     len: (u64, u64),
     tuplet: Option<(u32, u32)>,
+    /// Written duration of a grace note, which takes no time.
+    grace: Option<(u64, u64)>,
     articulations: Vec<String>,
     arpeggio: bool,
     dynamic: Option<String>,
@@ -925,7 +952,9 @@ pub fn read(src: &str) -> Result<Score> {
     for s in &staves {
         for v in &s.voices {
             for n in &v.notes {
-                den = lcm(den, n.len.1);
+                if n.grace.is_none() {
+                    den = lcm(den, n.len.1);
+                }
             }
         }
     }
@@ -1027,9 +1056,9 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
         };
         for (ni, n) in v.notes.iter().enumerate() {
             let _ = ni;
-            let mut d = n.len.0 * div as u64 / n.len.1;
+            let mut d = if n.grace.is_some() { 0 } else { n.len.0 * div as u64 / n.len.1 };
             let mut first = true;
-            while d > 0 {
+            while d > 0 || (n.grace.is_some() && first) {
                 let room = cap(mi) - pos;
                 let take = d.min(room);
                 let mut ev = if n.rest {
@@ -1062,6 +1091,12 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
                     ev.articulations = n.articulations.clone();
                     ev.arpeggio = n.arpeggio;
                     ev.dynamic = n.dynamic.clone();
+                }
+                if let Some(written) = n.grace {
+                    ev.grace = true;
+                    let (t, dots) = grace_type(written);
+                    ev.note_type = Some(t.into());
+                    ev.dots = dots;
                 }
                 if let Some((a, b)) = n.tuplet {
                     ev.tuplet = Some(Tuplet { actual: a, normal: b, start: false, stop: false });
@@ -1117,7 +1152,9 @@ fn build_staff(voices: &[LyVoice], div: u32, number: u32, drums: bool) -> Staff 
         let mut acc = 0u64;
         for n in &v.notes {
             starts.push(acc);
-            acc += n.len.0 * div as u64 / n.len.1;
+            if n.grace.is_none() {
+                acc += n.len.0 * div as u64 / n.len.1;
+            }
         }
         starts.push(acc);
         let measure_of = |pos: u64| -> usize {
@@ -1240,6 +1277,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
     let mut depth = 0i32;
     let mut last_len = (1u64, 1u64);
     let mut tuplets: Vec<(u32, u32, i32)> = Vec::new();
+    let mut grace_until = 0usize;
     while i < toks.len() {
         match &toks[i] {
             Tok::Open => {
@@ -1318,6 +1356,10 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                             v.events.push((v.notes.len(), format!("tempo {b}")));
                         }
                         i = j;
+                    }
+                    "grace" | "acciaccatura" | "appoggiatura" => {
+                        grace_until = grace_until.max(grace_end(toks, i + 1));
+                        i += 1;
                     }
                     "tuplet" | "times" => {
                         if let Some(Tok::Word(w)) = toks.get(i + 1) {
@@ -1423,6 +1465,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                 }
                 last_len = len;
                 let tup = tuplets.last().map(|t| (t.0, t.1));
+                let grace = (i < grace_until).then_some(len);
                 let len = match tup {
                     Some((a, b)) => mulq(len, b as u64, a as u64),
                     None => len,
@@ -1434,6 +1477,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                     measure_rest: false,
                     len,
                     tuplet: tup,
+                    grace,
                     articulations: arts,
                     arpeggio: false,
                     dynamic: None,
@@ -1459,6 +1503,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                             measure_rest: first == 'R',
                             len: l,
                             tuplet: if first == 'R' { None } else { tup },
+                            grace: (i < grace_until).then_some(len),
                             articulations: vec![],
                             arpeggio: false,
                             dynamic: None,
@@ -1495,6 +1540,7 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
                         measure_rest: false,
                         len: l,
                         tuplet: tup,
+                        grace: (i < grace_until).then_some(last_len),
                         articulations: arts,
                         arpeggio: false,
                         dynamic: None,
@@ -1512,6 +1558,54 @@ fn parse_music(toks: &[Tok], start: usize) -> Result<(LyVoice, usize)> {
         }
     }
     Ok((v, i))
+}
+
+/// End of the music expression following a grace command.
+fn grace_end(toks: &[Tok], start: usize) -> usize {
+    match toks.get(start) {
+        Some(Tok::Open) | Some(Tok::SimOpen) => {
+            let mut depth = 0;
+            for (j, t) in toks.iter().enumerate().skip(start) {
+                match t {
+                    Tok::Open | Tok::SimOpen => depth += 1,
+                    Tok::Close | Tok::SimClose => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return j + 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            toks.len()
+        }
+        Some(Tok::ChordOpen) => toks
+            .iter()
+            .enumerate()
+            .skip(start + 1)
+            .find(|(_, t)| **t == Tok::ChordClose)
+            .map(|(j, _)| j + 1)
+            .unwrap_or(toks.len()),
+        Some(Tok::Cmd(c)) if c == "tuplet" || c == "times" => grace_end(toks, start + 2),
+        Some(Tok::Cmd(c)) if matches!(c.as_str(), "grace" | "acciaccatura" | "appoggiatura") => {
+            grace_end(toks, start + 1)
+        }
+        Some(_) => start + 1,
+        None => start,
+    }
+}
+
+/// Written type and dots of a grace note's duration in quarter notes.
+fn grace_type((n, d): (u64, u64)) -> (&'static str, u8) {
+    if n == 8 * d {
+        return ("breve", 0);
+    }
+    if let (Ok(n), Ok(d)) = (u32::try_from(n), u32::try_from(d)) {
+        if let Some(t) = type_for(n, d, None) {
+            return t;
+        }
+    }
+    ("eighth", 0)
 }
 
 fn mulq(l: (u64, u64), n: u64, d: u64) -> (u64, u64) {

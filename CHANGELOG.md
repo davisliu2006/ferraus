@@ -7,6 +7,7 @@ change to any `--json` schema or exit code is a major version.
 ## [Unreleased]
 
 ### Added
+- LilyPond scores read and write grace notes while preserving the timing of the surrounding notes.
 - Scores read and write arpeggios in MusicXML and LilyPond through the `arpeggio` field of
   score JSON events.
 - A privacy policy (`docs/guides/privacy.md`, on the docs site at `/privacy.html`): what ferraus

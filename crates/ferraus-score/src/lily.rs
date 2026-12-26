@@ -315,11 +315,131 @@ fn wrap(s: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// Marks assigned to the principal events of each measure.
+struct MarkPlan<T> {
+    voices: Vec<u32>,
+    events: Vec<Vec<Vec<T>>>,
+    end: Vec<T>,
+}
+
+/// Attach each mark to the principal event starting at its offset, or to the event
+/// containing it. Marks at the end of a measure move to the next available event.
+fn plan_marks<T: Copy>(st: &Staff, marks: impl Fn(usize) -> Vec<(u32, T)>) -> MarkPlan<T> {
+    let nv = if st.measures.iter().any(|m| m.voices.len() > 1) { 2 } else { 1 };
+    let mut plan = MarkPlan { voices: Vec::new(), events: Vec::new(), end: Vec::new() };
+    let mut pending: Vec<T> = Vec::new();
+    for (mi, m) in st.measures.iter().enumerate() {
+        let vn = (1..=nv)
+            .find(|vn| m.voices.iter().any(|v| v.number == *vn && v.events.iter().any(|e| !e.grace && e.duration > 0)))
+            .unwrap_or(1);
+        let voice = m.voices.iter().find(|v| v.number == vn);
+        let mut current = marks(mi);
+        current.sort_by_key(|(offset, _)| *offset);
+        let mut items: Vec<(u32, T)> = pending.drain(..).map(|t| (0, t)).collect();
+        items.extend(current);
+
+        // An absent voice is written as one spacer covering the measure.
+        let spans: Vec<(bool, u32)> = match voice {
+            Some(v) => v.events.iter().map(|e| (!e.grace && e.duration > 0, e.duration)).collect(),
+            None => {
+                let len: u32 =
+                    m.voices.iter().map(|v| v.events.iter().map(|e| e.duration).sum::<u32>()).max().unwrap_or(0);
+                vec![(true, len.max(1))]
+            }
+        };
+        let mut events: Vec<Vec<T>> = (0..spans.len()).map(|_| Vec::new()).collect();
+        let mut idx = 0;
+        let mut pos = 0u32;
+        for (ei, (principal, duration)) in spans.iter().enumerate() {
+            if !principal {
+                continue;
+            }
+            let end = pos + duration;
+            while idx < items.len() && items[idx].0 < end {
+                events[ei].push(items[idx].1);
+                idx += 1;
+            }
+            pos = end;
+        }
+        pending.extend(items[idx..].iter().map(|(_, t)| *t));
+        plan.voices.push(vn);
+        plan.events.push(events);
+    }
+    plan.end = pending;
+    plan
+}
+
+fn is_hairpin_stop(d: &Direction) -> bool {
+    d.kind == "wedge" && d.value == "stop"
+}
+
+fn is_hairpin_start(d: &Direction) -> bool {
+    d.kind == "wedge" && matches!(d.value.as_str(), "crescendo" | "diminuendo")
+}
+
+/// End an active hairpin before starting another one on the same event.
+fn order_directions<'a>(mut dirs: Vec<&'a Direction>, active: &mut bool) -> Vec<&'a Direction> {
+    if *active {
+        let start = dirs.iter().position(|d| is_hairpin_start(d));
+        let stop = dirs.iter().position(|d| is_hairpin_stop(d));
+        if let (Some(start), Some(stop)) = (start, stop) {
+            if stop > start {
+                let d = dirs.remove(stop);
+                dirs.insert(start, d);
+            }
+        }
+    }
+    for d in &dirs {
+        if is_hairpin_start(d) {
+            *active = true;
+        } else if is_hairpin_stop(d) {
+            *active = false;
+        }
+    }
+    dirs
+}
+
+fn ly_direction(d: &Direction) -> String {
+    match (d.kind.as_str(), d.value.as_str()) {
+        ("pedal", "start") => "\\sustainOn".into(),
+        ("pedal", "stop") => "\\sustainOff".into(),
+        ("pedal", "change") => "\\sustainOff\\sustainOn".into(),
+        ("wedge", "crescendo") => "\\<".into(),
+        ("wedge", "diminuendo") => "\\>".into(),
+        ("wedge", "stop") => "\\!".into(),
+        _ => String::new(),
+    }
+}
+
+fn plan_directions(st: &Staff) -> MarkPlan<&Direction> {
+    let mut plan = plan_marks(st, |mi| st.measures[mi].directions.iter().map(|d| (d.offset, d)).collect());
+    let mut active = false;
+    for m in &mut plan.events {
+        for e in m {
+            *e = order_directions(std::mem::take(e), &mut active);
+        }
+    }
+    plan.end = order_directions(std::mem::take(&mut plan.end), &mut active);
+    plan
+}
+
+fn render_directions(dirs: &[&Direction]) -> String {
+    dirs.iter().map(|d| ly_direction(d)).collect()
+}
+
 fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool) -> String {
     let div = score.divisions;
     let mut toks: Vec<String> = Vec::new();
     let mut cur_time: Option<TimeSig> = None;
     let mut cur_key: Option<KeySig> = None;
+    let directions = plan_directions(st);
+    if vn == 1 && st.measures.iter().any(|m| m.directions.iter().any(|d| d.kind == "pedal")) {
+        let ctx = if drums { "DrumStaff" } else { "Staff" };
+        toks.push(format!("\\set {ctx}.pedalSustainStyle = #'bracket"));
+        if directions.end.iter().any(|d| d.kind == "pedal" && d.value == "stop") {
+            toks.push(format!("\\override {ctx}.PianoPedalBracket.to-barline = ##t"));
+        }
+    }
     for (mi, m) in st.measures.iter().enumerate() {
         let time = Score::time_at(st, mi);
         let key = Score::key_at(st, mi);
@@ -370,10 +490,15 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                 }
             }
         }
+        let with_directions = directions.voices[mi] == vn;
         match voice {
             None => {
                 // spacer for an absent voice
-                toks.push(format!("s{}", dur_for(len.max(1), div, None)));
+                let mut tok = format!("s{}", dur_for(len.max(1), div, None));
+                if with_directions {
+                    tok.push_str(&render_directions(&directions.events[mi][0]));
+                }
+                toks.push(tok);
             }
             Some(v) => {
                 let mut in_tuplet = false;
@@ -456,6 +581,9 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                         tok.push('\\');
                         tok.push_str(dy);
                     }
+                    if with_directions {
+                        tok.push_str(&render_directions(&directions.events[mi][ei]));
+                    }
                     for sl in &e.slurs {
                         tok.push_str(if sl == "start" { "(" } else { ")" });
                     }
@@ -476,6 +604,19 @@ fn voice_music(score: &Score, st: &Staff, vn: u32, drums: bool, with_meta: bool)
                 }
                 if in_tuplet {
                     toks.push("}".into());
+                }
+            }
+        }
+        if mi + 1 == st.measures.len() && with_directions && !directions.end.is_empty() {
+            let end = render_directions(&directions.end);
+            if !end.is_empty() {
+                toks.push(format!("<>{end}"));
+                // A hairpin ending at an incomplete final measure needs a barline.
+                if len < time.measure_divisions(div)
+                    && directions.end.iter().any(|d| is_hairpin_stop(d))
+                    && !matches!(m.barline.as_deref(), Some("light-heavy" | "light-light"))
+                {
+                    toks.push("\\bar \"\"".into());
                 }
             }
         }
